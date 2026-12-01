@@ -39,7 +39,8 @@ android {
     ndkVersion = "30.0.15729638"
 
     defaultConfig {
-        applicationId = "com.izzy.kart"
+        // Duo build: CI passes -PkartApplicationId so DualghettiKart installs beside the base app.
+        applicationId = (project.findProperty("kartApplicationId") as String?) ?: "com.izzy.kart"
         minSdk = 24
         targetSdk = 36
         versionCode = 7

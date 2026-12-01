@@ -1,0 +1,144 @@
+# Builds the DualghettiKart APK for the Retroid Pocket Duo and publishes it as a versioned release plus the
+# rolling "latest-duo" pre-release, so it can be downloaded on the device from a fixed link:
+#   https://github.com/<owner>/<repo>/releases/download/latest-duo/DualghettiKart-Duo.apk
+# Build steps from izzy2lost's android-compile.yml; signing and releases as in Dualkinian's duo-build.yml.
+#
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+name: Duo APK
+
+on:
+  push:
+    branches: [android-duo]
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed to publish releases
+
+concurrency:
+  group: duo-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The engine assets (fonts, shaders, custom tracks) need the host Torch executable, so they are packed
+  # here and shipped as an APK asset. The game's own assets are extracted from the user's ROM on-device.
+  generate-port-o2r:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y gcc g++ git cmake ninja-build lsb-release
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@v1.2.18
+        with:
+          key: ${{ runner.os }}-duo-o2r-ccache-${{ github.sha }}
+          restore-keys: ${{ runner.os }}-duo-o2r-ccache-
+      - name: Build Torch
+        run: |
+          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
+          cmake -S torch -B torch/build-host -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSE_STANDALONE=ON \
+            -DBUILD_MK64=ON \
+            -DBUILD_NAUDIO=ON \
+            -DBUILD_SM64=OFF \
+            -DBUILD_SF64=OFF \
+            -DBUILD_FZERO=OFF \
+            -DBUILD_MARIO_ARTIST=OFF
+          cmake --build torch/build-host --parallel
+      - name: Generate spaghetti.o2r
+        run: torch/build-host/torch pack assets spaghetti.o2r o2r
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spaghetti.o2r
+          path: spaghetti.o2r
+          retention-days: 1
+
+  android:
+    needs: generate-port-o2r
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Download spaghetti.o2r
+        uses: actions/download-artifact@v4
+        with:
+          name: spaghetti.o2r
+          path: android/app/src/main/assets
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Prepare release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then echo "::error::Missing repository secret $v"; exit 1; fi
+          done
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/duo-release.jks"
+      - name: Build release APK
+        working-directory: android
+        env:
+          # Read by android/app/build.gradle.kts when there is no key.properties.
+          KEYSTORE_FILE: ${{ runner.temp }}/duo-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease -PkartApplicationId=com.mk64ds.kart --console=plain
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/duo-release.jks"
+      - name: Collect APK
+        run: |
+          APK=$(find android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$APK"
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          "$APKSIGNER" verify "$APK"
+          cp "$APK" DualghettiKart-Duo.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DualghettiKart-Duo
+          path: DualghettiKart-Duo.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish versioned release
+        # One release per version in duo-release/VERSION, with duo-release/NOTES.md as its patch notes.
+        # Bump VERSION (and rewrite NOTES.md) for each new test build; pushes that keep the same VERSION
+        # only refresh latest-duo below.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(tr -d '[:space:]' < duo-release/VERSION)
+          test -n "$VERSION"
+          if gh release view "$VERSION" > /dev/null 2>&1; then
+            echo "Release $VERSION already exists; not creating it again."
+          else
+            cp DualghettiKart-Duo.apk "DualghettiKart-Duo-$VERSION.apk"
+            gh release create "$VERSION" "DualghettiKart-Duo-$VERSION.apk" --target "$GITHUB_SHA" \
+              --title "DualghettiKart $VERSION (Duo test build)" --notes-file duo-release/NOTES.md
+          fi
+      - name: Publish latest-duo pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest-duo --yes --cleanup-tag || true
+          gh release create latest-duo DualghettiKart-Duo.apk --prerelease --target "$GITHUB_SHA" \
+            --title "Latest Duo test build" \
+            --notes "Automatic test build of ${GITHUB_SHA::7} on ${GITHUB_REF_NAME}. Not an official SpaghettiKart release."
