@@ -18,6 +18,7 @@
 #include "buffers.h"
 #include "camera.h"
 #include "racing/race_logic.h"
+#include "port/duo/DualScreen.h"
 #include "racing/skybox_and_splitscreen.h"
 #include "render_objects.h"
 #include "effects.h"
@@ -799,6 +800,8 @@ void race_logic_loop(void) {
     // This means things like jumbotron will have the pause menu rendered in it.
     // To avoid that, this line can be moved above func_800591B4.
     FB_WriteFramebufferSliceToCPU(&gDisplayListHead, gPortFramebuffers[sRenderingFramebuffer], true);
+    // DualghettiKart: draw the bottom screen (dual-screen devices only) after everything on the main screen.
+    DuoBottomScreen_Draw(&gDisplayListHead);
     gDPFullSync(gDisplayListHead++);
     gSPEndDisplayList(gDisplayListHead++);
 
@@ -1174,6 +1177,10 @@ void thread5_iteration(void) {
 
     // call_render_hook();
 
+    // DualghettiKart: bottom screen for menus (the race loop draws its own before ending its display list).
+    if (gGamestate != RACING) {
+        DuoBottomScreen_Draw(&gDisplayListHead);
+    }
     end_master_display_list();
     display_and_vsync();
 }

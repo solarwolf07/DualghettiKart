@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include "ship/utils/StringHelper.h"
 #include "GameExtractor.h"
+#include "port/duo/DualScreen.h"
 #include "engine/mods/ModManager.h"
 #include "ui/ImguiUI.h"
 #include "ship/Context.h"
@@ -424,6 +425,8 @@ void GameEngine::RunCommands(Gfx* pool, const std::vector<std::unordered_map<Mtx
 
     for (const auto& mtxStack : mtx_replacements) {
         wnd->DrawAndRunGraphicsCommands(pool, mtxStack);
+        // DualghettiKart: show the bottom-screen buffer on the second display, if there is one.
+        DualScreen_PresentFrame();
         interpreter->mInterpolationIndex++;
     }
 

@@ -35,6 +35,9 @@ class MainActivity : SDLActivity() {
     private var menuOpen = false
     private var controlsHidden = false
 
+    // DualghettiKart: the bottom screen on dual-screen devices (no-op on single-screen ones).
+    private var dualScreenManager: DualScreenManager? = null
+
     private val handler = Handler(Looper.getMainLooper())
     private val menuWatcher = object : Runnable {
         override fun run() {
@@ -60,6 +63,7 @@ class MainActivity : SDLActivity() {
         super.onCreate(savedInstanceState)
         setupControllerOverlay()
         attachController()
+        dualScreenManager = DualScreenManager(this)
     }
 
     override fun onResume() {
@@ -69,14 +73,20 @@ class MainActivity : SDLActivity() {
         syncMenuState()
         handler.removeCallbacks(menuWatcher)
         handler.postDelayed(menuWatcher, MENU_POLL_MS)
+        dualScreenManager?.start()
     }
 
     override fun onPause() {
+        // The presentation isn't tied to this activity's window; dismiss it right away (e.g. Home pressed)
+        // so it doesn't keep showing a stale frame.
+        dualScreenManager?.stop()
         handler.removeCallbacks(menuWatcher)
         super.onPause()
     }
 
     override fun onDestroy() {
+        dualScreenManager?.stop()
+        dualScreenManager = null
         handler.removeCallbacks(menuWatcher)
         detachController()
         super.onDestroy()

@@ -9,8 +9,12 @@ elseif(ANDROID)
   find_package(Threads REQUIRED)
   find_library(ANDROID_LOG_LIBRARY log REQUIRED)
   find_library(ANDROID_LIBRARY android REQUIRED)
+  # DualghettiKart: src/port/duo presents the bottom screen through its own EGL surface (GLESv3, as libultraship).
+  find_library(ANDROID_EGL_LIBRARY EGL REQUIRED)
+  find_library(ANDROID_GLESV3_LIBRARY GLESv3 REQUIRED)
   set(ADDITIONAL_LIBRARY_DEPENDENCIES SDL2::SDL2 Threads::Threads
-                                      ${ANDROID_LIBRARY} ${ANDROID_LOG_LIBRARY})
+                                      ${ANDROID_LIBRARY} ${ANDROID_LOG_LIBRARY}
+                                      ${ANDROID_EGL_LIBRARY} ${ANDROID_GLESV3_LIBRARY})
 elseif(CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
   set(ADDITIONAL_LIBRARY_DEPENDENCIES -lglad SDL2::SDL2)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "CafeOS")
