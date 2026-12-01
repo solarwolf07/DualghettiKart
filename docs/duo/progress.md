@@ -35,6 +35,12 @@ GitHub Actions (user: never build on the PC; Android APK only, no Linux build). 
   `cmake/dependencies/FindLib.cmake` (link EGL + GLESv3), `MainActivity.kt` (start/stop).
   Difference from SoH: `eglSwapInterval(0)` on the bottom surface so it never waits on its vsync.
 
+- 2026-12-01: **duo-0.1.0 released** (CI run 46753956516, green). CI fixes on the way: replaced
+  `android-actions/setup-android` with explicit `sdkmanager` installs (NDK 30.0.15729638, CMake 3.30.3,
+  platform 36, build-tools 35.0.0); replaced the non-official `gradle-wrapper.jar` (from the SDL template,
+  rejected by gradle/actions wrapper validation) with the official Gradle 8.13 jar. Note: Dualkinian has the
+  same non-official jar; its CI doesn't validate wrappers.
+
 ## Not done / skipped
 - Linux desktop baseline build: skipped (the Android base already works; PC has no compiler).
 - Not yet merged: the 12 upstream SpaghettiKart commits izzy's fork lacks.
