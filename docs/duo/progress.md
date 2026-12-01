@@ -17,7 +17,9 @@ with our own CI/release flow. Waiting for device testing (full Grand Prix cup on
 ## Done
 - 2026-12-01: Phase 0 recon (`docs/duo/recon.md`).
 - 2026-12-01: User chose base = izzy2lost fork, name **DualghettiKart**, same GitHub format as Dualkinian.
-  Created the fork, branch `android-duo`, CI workflow, signing secrets (Dualkinian's key).
+  Created the fork, branch `android-duo`, CI workflow. Disabled the inherited upstream workflows in the
+  repo settings (only "Duo APK" is active, as in Dualkinian). Signing secrets: the user sets them
+  (Dualkinian's key in `~/ootrandods-signing/`); Claude was not permitted to upload credentials.
   Rebrand: app label "DualghettiKart", applicationId `com.mk64ds.kart` (installs beside izzy's
   `com.izzy.kart`; data in `Android/data/com.mk64ds.kart/files`). Namespace stays `com.izzy.kart`
   because JNI symbol names depend on it.
