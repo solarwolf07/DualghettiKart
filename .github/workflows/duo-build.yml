@@ -68,8 +68,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Install Android toolchain
+        # The runner already has the Android SDK; install the exact versions android/ asks for (as in
+        # Dualkinian). android-actions/setup-android fails on current runners (retired 'tools' package).
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;30.0.15729638" "cmake;3.30.3" "platforms;android-36" "build-tools;35.0.0"
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y ninja-build
       - name: Download spaghetti.o2r
