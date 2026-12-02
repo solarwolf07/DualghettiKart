@@ -53,3 +53,20 @@ GitHub Actions (user: never build on the PC; Android APK only, no Linux build). 
   izzy's `stageTorchAssets` Sync task never ran on CI (no task in the log), so config.yml/yamls/meta were
   absent from the APK. Fixed with `preBuild.dependsOn(stageTorchAssets)`; CI now fails if those assets
   are missing from the APK.
+
+## duo-0.2.0: bottom-screen settings menu, Time Trial rainbow and record splits
+- `src/port/duo/DuoBottomMenu.{h,cpp}`: Dualkinian's bottom-screen menu ported (own ImGui context sharing
+  the font atlas, rendered to a GL texture, presented 1:1 by `DualScreen_PresentFrame` with a flipped quad).
+  Touch via `DualScreenPresentation.nativeTouch`; SDL controllers drive ImGui gamepad nav; game input is
+  blocked (id 0xD0A1) only while the menu is on the bottom screen. Defaults applied once
+  (`gDuo.MenuScaleDefaultApplied`): `gSettings.Menu.Extent` = Stretched, `gSettings.Menu.Scale` = 1.25.
+  Options `gDuo.MenuOnBottom` (default on), `gDuo.MenuSwapAB`.
+- `src/port/ui/Menu.cpp` hooks (as in Dualkinian's SoH Menu.cpp): `Menu::Draw` routes to
+  `DuoBottomMenu_Draw`, `ImGuiChildFlags_NavFlattened` on the menu's child panels (Android only), first
+  option gets default nav focus when drawn on the bottom screen. The menu's close button rewrites the
+  current context's nav flags, so the bottom context re-sets them every frame.
+- Time Trials: rainbow uses the vanilla flags (`D_80165658[lap]` best lap, `D_801657E5` course record) and
+  colours (`D_801656C0/D0/E0`). Record comparison: course record `D_80165648` (set at race init), best lap
+  from `func_800B4F2C()`; empty record = 600000. Record-run splits saved in `gDuo.TTSplits.Cup<c>.Track<t>
+  .Lap<n>` (cumulative centiseconds) when `D_801657E5` is set at the finish; only used while Lap3 equals the
+  current record. Fallback: per-lap vs best-lap record.

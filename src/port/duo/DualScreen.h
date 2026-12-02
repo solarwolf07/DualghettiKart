@@ -41,6 +41,13 @@ void DualScreen_EndPass(void);
 // when the current game state has nothing to show (the screen then goes black).
 void DualScreen_SetFrameContent(uint8_t hasContent);
 
+// Size of the secondary display's surface in pixels. Returns 0 when no secondary display is attached.
+uint8_t DualScreen_GetSecondarySize(int32_t* width, int32_t* height);
+
+// Present this GL texture (the settings menu, see DuoBottomMenu.cpp) full screen on the secondary display at
+// the next DualScreen_PresentFrame, instead of the bottom-screen framebuffer.
+void DualScreen_ShowMenuTextureThisFrame(uint32_t glTexture);
+
 // Presents the bottom-screen framebuffer on the secondary display. Call after each
 // DrawAndRunGraphicsCommands, on the render thread, while the game's GL context is current.
 void DualScreen_PresentFrame(void);

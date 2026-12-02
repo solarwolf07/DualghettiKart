@@ -5,6 +5,7 @@ import android.content.Context;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.Display;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -13,7 +14,8 @@ import android.view.WindowManager;
 
 /**
  * DualghettiKart: hosts a full-screen {@link SurfaceView} on the secondary display and forwards its Surface
- * lifecycle to native code, which draws the bottom screen onto it (src/port/duo/DualScreen.cpp).
+ * lifecycle to native code, which draws the bottom screen onto it (src/port/duo/DualScreen.cpp). Touches on it
+ * go to the bottom-screen settings menu (src/port/duo/DuoBottomMenu.cpp).
  * Ported from Dualkinian's DualScreenHudPresentation.
  */
 public class DualScreenPresentation extends Presentation {
@@ -22,6 +24,8 @@ public class DualScreenPresentation extends Presentation {
     // Implemented in src/port/duo/DualScreen.cpp.
     private static native void nativeSurfaceChanged(Surface surface, int width, int height);
     private static native void nativeSurfaceDestroyed();
+    // Implemented in src/port/duo/DuoBottomMenu.cpp (drives the settings menu on the bottom screen).
+    private static native void nativeTouch(int action, float x, float y);
 
     private final SurfaceHolder.Callback surfaceCallback = new SurfaceHolder.Callback() {
         @Override
@@ -64,6 +68,19 @@ public class DualScreenPresentation extends Presentation {
 
         SurfaceView surfaceView = new SurfaceView(getContext());
         surfaceView.getHolder().addCallback(surfaceCallback);
+        // Forward touches to native code, which uses them for the settings menu on the bottom screen.
+        surfaceView.setOnTouchListener((view, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP
+                    || action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_CANCEL) {
+                try {
+                    nativeTouch(action, event.getX(), event.getY());
+                } catch (UnsatisfiedLinkError e) {
+                    Log.w(TAG, "Game library not loaded", e);
+                }
+            }
+            return true;
+        });
         setContentView(surfaceView, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
     }

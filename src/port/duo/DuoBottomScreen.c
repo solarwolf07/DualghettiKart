@@ -10,8 +10,13 @@
 //   | LAP 2/3      0'45"12      | lap splits   |
 //   +---------------------------+--------------+
 //
+// Time Trials: the standings column only has one racer, so the space under it shows how far ahead (green -)
+// or behind (red +) of your record you are at each lap line, and the final total against your record. Times
+// that beat a record flash in the game's own rainbow colours, as on the vanilla HUD.
+//
 // All art comes from the player's own mk64.o2r (resource paths), the same textures the game's HUD uses.
 // Game state is only read, never written.
+#include <stdio.h>
 #include <libultraship.h>
 #include <libultra/gbi.h>
 #include <align_asset_macro.h>
@@ -26,6 +31,7 @@
 #include "code_80057C60.h"
 #include "update_objects.h"
 #include "port/Game.h"
+#include "save.h"
 #include "DualScreen.h"
 
 // Defined in render_objects.c (8x8 RGBA16 character faces used on the minimap).
@@ -160,6 +166,159 @@ static Gfx* DuoPortrait(Gfx* gfx, s32 characterId, f32 x, f32 y, f32 size, u8 a)
     characterId = DuoClampCharacter(characterId);
     return DuoTex(gfx, gPortraitTextures[characterId], gPortraitTLUTs[characterId], DUO_TEX_CI8, 32, 32, 0, 32, x,
                   y, x + size, y + size, 255, 255, 255, a, 0, 0);
+}
+
+// The game's record-beating rainbow (cycled every frame in code_80057C60.c, used by print_timer_rainbow).
+// The vanilla combiner shows texel/2 + colour/2; tinting white digits with 127 + colour/2 gives the same.
+static Gfx* DuoRainbowTime(Gfx* gfx, u32 centiseconds, f32 x, f32 y, f32 scale) {
+    return DuoTime(gfx, centiseconds, x, y, scale, (u8) (127 + (D_801656C0 & 0x7F)), (u8) (127 + (D_801656D0 & 0x7F)),
+                   (u8) (127 + (D_801656E0 & 0x7F)), 255);
+}
+
+// A signed time difference in centiseconds, modern-Mario-Kart style: -0"84 (ahead, green), +1"12 (behind,
+// red), +1'02"34 past a minute.
+static Gfx* DuoTimeDiff(Gfx* gfx, s32 diff, f32 x, f32 y, f32 scale) {
+    s32 glyphs[8];
+    s32 count = 0;
+    s32 t = (diff < 0) ? -diff : diff;
+    u8 r = 255, g = 255, b = 255;
+    f32 bar = 6.0f * scale;
+    s32 i;
+
+    if (diff < 0) {
+        r = 80, g = 235, b = 100;
+    } else if (diff > 0) {
+        r = 255, g = 90, b = 70;
+    }
+    if (t > 599999) {
+        t = 599999;
+    }
+
+    // Sign, drawn as bars (the HUD digit font has no + or -).
+    if (diff != 0) {
+        f32 cy = y + 8.0f * scale;
+        gfx = DuoRect(gfx, (s32) (x + 1), (s32) (cy - 1), (s32) (x + 1 + bar), (s32) (cy + 1), r, g, b, 255);
+        if (diff > 0) {
+            f32 cx = x + 1 + bar / 2;
+            gfx = DuoRect(gfx, (s32) (cx - 1), (s32) (cy - bar / 2), (s32) (cx + 1), (s32) (cy + bar / 2), r, g, b,
+                          255);
+        }
+    }
+    x += bar + 3;
+
+    if (t >= 6000) {
+        if (t >= 60000) {
+            glyphs[count++] = t / 60000;
+        }
+        glyphs[count++] = (t / 6000) % 10;
+        glyphs[count++] = DIGIT_APOSTROPHE;
+        glyphs[count++] = (t / 1000) % 6;
+    } else if (t >= 1000) {
+        glyphs[count++] = t / 1000;
+    }
+    glyphs[count++] = (t / 100) % 10;
+    glyphs[count++] = DIGIT_QUOTE;
+    glyphs[count++] = (t / 10) % 10;
+    glyphs[count++] = t % 10;
+
+    for (i = 0; i < count; i++) {
+        gfx = DuoGlyph(gfx, glyphs[i], x, y, scale, r, g, b, 255);
+        x += DIGIT_W * scale;
+    }
+    return gfx;
+}
+
+// ---- Time Trial record comparison (player 1) ----
+//
+// The game's save keeps each course's record total and best lap, but not the lap splits of the record run.
+// So when a run sets a new course record, its splits (time at each lap line) are kept in DualghettiKart's own
+// settings (gDuo.TTSplits.*); the game's save data is never written. They only count while their total still
+// equals the course's current record. Without them, each lap is compared with the best-lap record instead.
+
+#define DUO_NO_RECORD 600000 // an empty record slot (100 minutes, D_800F2E60 in save.c)
+
+static u32 sPbTotal;     // course record at race start, or 0
+static u32 sPbLap;       // best-lap record at race start, or 0
+static u32 sPbSplits[3]; // time at each lap line of the record run, when known
+static s32 sPbSplitsValid;
+static s32 sPbSaved; // this run's splits were saved (new record)
+
+static void DuoPbKey(char* buf, size_t size, s32 lap) {
+    snprintf(buf, size, "gDuo.TTSplits.Cup%d.Track%d.Lap%d", (s32) GetCupIndex(), (s32) GetCupCursorPosition(),
+             lap + 1);
+}
+
+static void DuoUpdateRecordComparison(void) {
+    hud_player* hud = &playerHUD[PLAYER_ONE];
+    char key[64];
+    s32 i;
+
+    if (hud->lapCount == 0) {
+        // Until the first lap line, (re)load what this run is compared with. D_80165648 is the course record,
+        // read when the race was set up; the save's best lap only changes when a run ends.
+        u32 lap = (u32) func_800B4F2C() & 0xFFFFF;
+        sPbTotal = (D_80165648 < DUO_NO_RECORD) ? D_80165648 : 0;
+        sPbLap = (lap < DUO_NO_RECORD) ? lap : 0;
+        sPbSplitsValid = 0;
+        sPbSaved = 0;
+        if (sPbTotal != 0) {
+            sPbSplitsValid = 1;
+            for (i = 0; i < 3; i++) {
+                DuoPbKey(key, sizeof(key), i);
+                sPbSplits[i] = (u32) CVarGetInteger(key, 0);
+                if (sPbSplits[i] == 0 || (i > 0 && sPbSplits[i] <= sPbSplits[i - 1])) {
+                    sPbSplitsValid = 0;
+                }
+            }
+            if (sPbSplits[2] != sPbTotal) {
+                sPbSplitsValid = 0;
+            }
+        }
+    } else if (hud->lapCount >= 3 && !sPbSaved && D_801657E5 != 0) {
+        // New course record (the game's own flag, which also makes its timer flash): keep its splits.
+        for (i = 0; i < 3; i++) {
+            DuoPbKey(key, sizeof(key), i);
+            CVarSetInteger(key, (s32) hud->lapCompletionTimes[i]);
+        }
+        CVarSave();
+        sPbSaved = 1;
+    }
+}
+
+static Gfx* DuoDrawRecordComparison(Gfx* gfx) {
+    hud_player* hud = &playerHUD[PLAYER_ONE];
+    s32 lapsDone = hud->lapCount;
+    f32 x = COL_X0 + 6;
+    f32 y0 = 4 + ROW_H + 8;
+    f32 y;
+    s32 i;
+
+    if (sPbTotal == 0 && sPbLap == 0) {
+        return gfx; // no record yet on this course
+    }
+
+    // One row per lap line: the difference appears as you cross it.
+    for (i = 0; i < 3; i++) {
+        y = y0 + i * 24;
+        gfx = DuoGlyph(gfx, i + 1, x, y, 1.0f, (i < lapsDone) ? 160 : 90, (i < lapsDone) ? 200 : 100,
+                       (i < lapsDone) ? 255 : 120, 255);
+        if (i < lapsDone && i < 3) {
+            if (sPbSplitsValid) {
+                gfx = DuoTimeDiff(gfx, (s32) hud->lapCompletionTimes[i] - (s32) sPbSplits[i], x + 16, y, 1.0f);
+            } else if (sPbLap != 0) {
+                gfx = DuoTimeDiff(gfx, (s32) hud->lapDurations[i] - (s32) sPbLap, x + 16, y, 1.0f);
+            }
+        }
+    }
+
+    // TOTAL: the final time against the course record.
+    y = y0 + 3 * 24 + 8;
+    gfx = DuoTex(gfx, common_texture_hud_total_time, NULL, DUO_TEX_RGBA16, 32, 16, 0, 32, x - 2, y, x + 30, y + 16,
+                 255, 255, 255, 255, 1, 0);
+    if (lapsDone >= 3 && sPbTotal != 0) {
+        gfx = DuoTimeDiff(gfx, (s32) hud->lapCompletionTimes[2] - (s32) sPbTotal, x + 34, y, 1.0f);
+    }
+    return gfx;
 }
 
 // ---- Race screen ----
@@ -334,7 +493,11 @@ static Gfx* DuoDrawTimes(Gfx* gfx) {
                  MAP_X0 + 52, SPLITS_Y + 26, 255, 255, 255, 255, 1, 0);
     gfx = DuoTex(gfx, gHudLapTextures[lapShown], NULL, DUO_TEX_RGBA16, 32, 16, 0, 32, MAP_X0 + 54, SPLITS_Y + 8,
                  MAP_X0 + 102, SPLITS_Y + 32, 255, 255, 255, 255, 1, 0);
-    gfx = DuoTime(gfx, hud->someTimer, MAP_X0 + 108, SPLITS_Y + 10, 1.25f, 255, 255, 255, 255);
+    if (gModeSelection == TIME_TRIALS && D_801657E5 != 0) {
+        gfx = DuoRainbowTime(gfx, hud->someTimer, MAP_X0 + 108, SPLITS_Y + 10, 1.25f); // new course record
+    } else {
+        gfx = DuoTime(gfx, hud->someTimer, MAP_X0 + 108, SPLITS_Y + 10, 1.25f, 255, 255, 255, 255);
+    }
 
     // Splits: finished laps in white, the current lap counting in yellow.
     for (i = 0; i < 3; i++) {
@@ -342,7 +505,11 @@ static Gfx* DuoDrawTimes(Gfx* gfx) {
         f32 x = COL_X0 + 4;
         if (i < lapsDone) {
             gfx = DuoGlyph(gfx, i + 1, x, y, 0.8125f, 160, 200, 255, 255);
-            gfx = DuoTime(gfx, hud->lapDurations[i], x + 12, y, 0.8125f, 255, 255, 255, 255);
+            if (gModeSelection == TIME_TRIALS && D_80165658[i] != 0) {
+                gfx = DuoRainbowTime(gfx, hud->lapDurations[i], x + 12, y, 0.8125f); // new best lap
+            } else {
+                gfx = DuoTime(gfx, hud->lapDurations[i], x + 12, y, 0.8125f, 255, 255, 255, 255);
+            }
         } else if (i == lapsDone) {
             u32 current = hud->someTimer - hud->timeLastTouchedFinishLine;
             if (hud->someTimer < hud->timeLastTouchedFinishLine) {
@@ -370,6 +537,10 @@ static Gfx* DuoDrawRace(Gfx* gfx) {
     gfx = DuoDrawMap(gfx, order, count);
     gfx = DuoDrawStandings(gfx, order, count);
     gfx = DuoDrawTimes(gfx);
+    if (gModeSelection == TIME_TRIALS) {
+        DuoUpdateRecordComparison();
+        gfx = DuoDrawRecordComparison(gfx);
+    }
     return gfx;
 }
 

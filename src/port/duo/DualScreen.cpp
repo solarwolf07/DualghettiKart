@@ -10,6 +10,7 @@
 #include <libultraship/bridge/consolevariablebridge.h>
 
 #include "port/ui/PortMenu.h"
+#include "DuoBottomMenu.h"
 
 // Returns null if the window is not a Fast3D window.
 static std::shared_ptr<Fast::Interpreter> DualScreen_GetInterpreter() {
@@ -85,6 +86,18 @@ static void RegisterDualScreenWidgets() {
                          "The bottom screen is used only on devices with a second display, such as the "
                          "Retroid Pocket Duo.",
                          WIDGET_TEXT);
+    mPortMenu->AddWidget(path, "Settings Menu on Bottom Screen", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_DUO_MENU_ON_BOTTOM)
+        .Options(UIWidgets::CheckboxOptions({ { .tooltip = "Shows this settings menu on the bottom screen (touch "
+                                                           "or controller to navigate) instead of over the "
+                                                           "game." } })
+                     .DefaultValue(true));
+    mPortMenu->AddWidget(path, "Swap A/B in Menu", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_DUO_MENU_SWAP_AB)
+        .Options(UIWidgets::CheckboxOptions({ { .tooltip = "Swaps the select (A) and back (B) buttons in the "
+                                                           "bottom-screen menu." } })
+                     .DefaultValue(false));
+    DuoBottomMenu_ApplyDefaultMenuScale();
 }
 
 static RegisterMenuInitFunc sDualScreenMenuInit(RegisterDualScreenWidgets);
@@ -122,11 +135,15 @@ struct DualScreenState {
     bool blankShown = false;
 
     GLuint shaderProgram = 0;
-    GLuint vbo = 0;
+    GLuint vbo = 0;        // texture rows stored top-down (libultraship framebuffers)
+    GLuint vboFlipped = 0; // texture rows stored bottom-up (plain GL render targets, e.g. the menu)
     bool glResourcesReady = false;
 };
 
 DualScreenState sState;
+
+// Set on the render thread by DuoBottomMenu during the frame; consumed by the next present.
+GLuint sMenuTextureThisFrame = 0;
 
 const char* kVertexShaderSrc = "attribute vec2 aPosition;\n"
                                "attribute vec2 aTexCoord;\n"
@@ -179,15 +196,24 @@ void EnsureGlResources() {
     glGenBuffers(1, &sState.vbo);
     glBindBuffer(GL_ARRAY_BUFFER, sState.vbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
+    static const float vertsFlipped[] = {
+        -1.0f, -1.0f, 0.0f, 0.0f, //
+        1.0f,  -1.0f, 1.0f, 0.0f, //
+        -1.0f, 1.0f,  0.0f, 1.0f, //
+        1.0f,  1.0f,  1.0f, 1.0f, //
+    };
+    glGenBuffers(1, &sState.vboFlipped);
+    glBindBuffer(GL_ARRAY_BUFFER, sState.vboFlipped);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertsFlipped), vertsFlipped, GL_STATIC_DRAW);
 
     sState.shaderProgram = program;
     sState.glResourcesReady = true;
 }
 
 // Draws `texture` over the current viewport. Must be called while sState.surface is current.
-void DrawTexturedQuad(GLuint texture) {
+void DrawTexturedQuad(GLuint texture, bool flipped) {
     glUseProgram(sState.shaderProgram);
-    glBindBuffer(GL_ARRAY_BUFFER, sState.vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, flipped ? sState.vboFlipped : sState.vbo);
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*) 0);
@@ -286,6 +312,21 @@ uint8_t DualScreen_IsActive(void) {
     return hasSecondaryDisplay && BottomScreenEnabled();
 }
 
+uint8_t DualScreen_GetSecondarySize(int32_t* width, int32_t* height) {
+    std::lock_guard<std::mutex> lock(sState.mutex);
+    bool hasSecondaryDisplay = sState.window != nullptr || sState.pendingWindow != nullptr;
+    if (!hasSecondaryDisplay || sState.surfaceWidth <= 0 || sState.surfaceHeight <= 0) {
+        return 0;
+    }
+    *width = sState.surfaceWidth;
+    *height = sState.surfaceHeight;
+    return 1;
+}
+
+void DualScreen_ShowMenuTextureThisFrame(uint32_t glTexture) {
+    sMenuTextureThisFrame = glTexture;
+}
+
 void DualScreen_PresentFrame(void) {
     std::lock_guard<std::mutex> lock(sState.mutex);
 
@@ -303,6 +344,9 @@ void DualScreen_PresentFrame(void) {
         }
     }
 
+    GLuint menuTexture = sMenuTextureThisFrame;
+    sMenuTextureThisFrame = 0;
+
     if (sState.surface == EGL_NO_SURFACE) {
         return;
     }
@@ -317,7 +361,7 @@ void DualScreen_PresentFrame(void) {
         }
     }
     // Nothing to show: put up black once, then stop swapping until there is something again.
-    if (texture == 0 && sState.blankShown) {
+    if (texture == 0 && menuTexture == 0 && sState.blankShown) {
         return;
     }
 
@@ -346,7 +390,13 @@ void DualScreen_PresentFrame(void) {
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    if (texture != 0) {
+    if (menuTexture != 0) {
+        // The settings menu is rendered at the surface's own size: draw it 1:1, full screen.
+        glDisable(GL_BLEND);
+        glDisable(GL_SCISSOR_TEST);
+        DrawTexturedQuad(menuTexture, true);
+        sState.blankShown = false;
+    } else if (texture != 0) {
         // Letterbox the 4:3 buffer into the surface instead of stretching it.
         int viewportX = 0, viewportY = 0, viewportWidth = width, viewportHeight = height;
         if (width > 0 && height > 0) {
@@ -363,7 +413,7 @@ void DualScreen_PresentFrame(void) {
         glViewport(viewportX, viewportY, viewportWidth, viewportHeight);
         glDisable(GL_BLEND);
         glDisable(GL_SCISSOR_TEST);
-        DrawTexturedQuad(texture);
+        DrawTexturedQuad(texture, false);
         sState.blankShown = false;
     } else {
         sState.blankShown = true;
@@ -408,6 +458,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_izzy_kart_DualScreenPresentation_nati
 
 uint8_t DualScreen_IsActive(void) {
     return 0;
+}
+
+uint8_t DualScreen_GetSecondarySize(int32_t* width, int32_t* height) {
+    return 0;
+}
+
+void DualScreen_ShowMenuTextureThisFrame(uint32_t glTexture) {
 }
 
 void DualScreen_PresentFrame(void) {
