@@ -48,3 +48,8 @@ GitHub Actions (user: never build on the PC; Android APK only, no Linux build). 
 
 ## Decisions waiting on the user
 - Phase 1 test results on the Duo (stability through a full cup, controls, audio, saves, performance).
+
+- duo-0.1.1: duo-0.1.0 failed on device with "Could not unpack the bundled game files: config.yml".
+  izzy's `stageTorchAssets` Sync task never ran on CI (no task in the log), so config.yml/yamls/meta were
+  absent from the APK. Fixed with `preBuild.dependsOn(stageTorchAssets)`; CI now fails if those assets
+  are missing from the APK.

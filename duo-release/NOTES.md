@@ -1,3 +1,7 @@
+**duo-0.1.1 fix:** duo-0.1.0 stopped at first launch with "Could not unpack the bundled game files:
+config.yml" — the ROM extraction recipes were missing from the APK. They're included now, and the build
+checks for them so this can't ship again. Everything below is unchanged from duo-0.1.0.
+
 First test build of SpaghettiKart (Android, based on izzy2lost's port 2.0.0) for the Retroid Pocket Duo,
 called **DualghettiKart**. Not an official SpaghettiKart release.
 

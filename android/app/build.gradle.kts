@@ -33,6 +33,10 @@ val stageTorchAssets = tasks.register<Sync>("stageTorchAssets") {
 // over the source sets, and that failed on the missing dependency.
 val stagedTorchAssets: Provider<File> = stageTorchAssets.map { it.destinationDir }
 
+// DualghettiKart: the provider above did not carry the task dependency on CI (AGP 8.13): stageTorchAssets
+// never ran and the APK shipped without config.yml/yamls/meta. preBuild runs before every variant's tasks.
+tasks.named("preBuild") { dependsOn(stageTorchAssets) }
+
 android {
     namespace = "com.izzy.kart"
     compileSdk = 36

@@ -115,6 +115,11 @@ jobs:
           test -n "$APK"
           APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
           "$APKSIGNER" verify "$APK"
+          # Torch needs these on the device to extract the ROM; fail here instead of on the player's device.
+          for f in assets/config.yml assets/spaghetti.o2r assets/meta/mods.toml; do
+            unzip -l "$APK" "$f" > /dev/null || { echo "::error::$f missing from the APK"; exit 1; }
+          done
+          unzip -l "$APK" 'assets/yamls/us/*' | grep -q 'assets/yamls/us/' || { echo "::error::assets/yamls missing from the APK"; exit 1; }
           cp "$APK" DualghettiKart-Duo.apk
       - uses: actions/upload-artifact@v4
         with:
